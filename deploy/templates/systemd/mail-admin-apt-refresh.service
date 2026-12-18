@@ -1,0 +1,11 @@
+# Refresh the apt package lists only (the panel's "check for updates now" button); installs nothing.
+[Unit]
+Description=Refresh apt package lists (admin panel "check now")
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/apt-get -q update
+Nice=10
+TimeoutStartSec=300

@@ -31,9 +31,7 @@ scenario() {   # scenario NAME  (variables are set by the caller)
   DRY_RUN=1; ASSUME_YES=1
   validate_and_derive >/dev/null 2>&1 || { fail "validate_and_derive"; return; }
   # the same derivations the installer performs right before it renders
-  derive_web_vars; derive_roundcube_vars; export FAIL2BAN_IGNORE=""
-  MANAGED_SERVICES="postfix,dovecot,apache2,mariadb"; [ "$AMAVIS_ON" = 1 ] && MANAGED_SERVICES+=",amavis"; [ "$CLOUDFLARE_TUNNEL" = 1 ] && MANAGED_SERVICES+=",cloudflared"
-  derive_sudoers_vars
+  derive_web_vars; derive_roundcube_vars; derive_audit_vars; export FAIL2BAN_IGNORE=""
 
   # ---------------- everything renders (no undefined @VARS@)
   local t bad=0

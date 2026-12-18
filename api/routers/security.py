@@ -15,9 +15,9 @@ from api.auth import require_permission
 
 router = APIRouter()
 
-FAIL2BAN_LOG = "/var/log/fail2ban.log"
-MAIL_LOG = "/var/log/mail.log"
-AUTH_LOG = "/var/log/auth.log"
+FAIL2BAN_LOG = os.environ.get("MAIL_ADMIN_FAIL2BAN_LOG", "/var/log/fail2ban.log")
+MAIL_LOG = os.environ.get("MAIL_ADMIN_LOG_PATH", "/var/log/mail.log")
+AUTH_LOG = os.environ.get("MAIL_ADMIN_AUTH_LOG", "/var/log/auth.log")
 GEOIP_CACHE_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "geoip_cache.json")
 GEOIP_TTL = 3600  # 只快取 1 小時，強調資料即時性，避免每次都重打外部 API 但也不會放太久
 SECURITY_TOTALS_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "security_totals.json")

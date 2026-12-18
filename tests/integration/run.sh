@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of the API against a throwaway MariaDB, using the installer's own database setup,
-# the real privileged helper (run without sudo, inside a temp directory) and the real `doveadm`.
+# the real privileged helper (run without sudo, in its test mode inside a temp directory) and the real `doveadm`.
 # Needs: mariadbd + mariadb-install-db, doveadm, and a Python with the packages from requirements.txt + httpx.
 #   PYTHON=/path/to/venv/bin/python  bash tests/integration/run.sh
 # Nothing outside a temp directory is touched; the database listens on 127.0.0.1:${TEST_DB_PORT:-33306}.
@@ -45,20 +45,21 @@ echo "== installer: setup_database_full (the real function, real SQL)"
   printf '%s' "$DB_MAILUSER_PASS" > "$T/dbpass"
 ) || { echo "FAIL: installer database setup"; exit 1; }
 
-mkdir -p "$T/mail/homes" "$T/etc/dovecot" "$T/etc/mail-admin" "$T/etc/amavis/conf.d"
-printf 'MAIL_ADMIN_MAILDATA_PATH=%s\nMAIL_ADMIN_AMAVIS_OVERRIDE_FILE=%s\n' "$T/mail/homes" "$T/etc/amavis/conf.d/50-user" > "$T/api.env"
+# The helper's test mode places every system path under $T/root (and only works for non-root callers).
+mkdir -p "$T/root/var/vmail/homes" "$T/root/etc/mail-admin"
+printf 'MAIL_ADMIN_MAILDATA_PATH=/var/vmail/homes\nMAIL_ADMIN_MANAGED_SERVICES=postfix,dovecot\n' > "$T/root/etc/mail-admin/mail-admin.env"
 
 MAIL_ADMIN_JWT_SECRET="test-secret-$(date +%s)"; export MAIL_ADMIN_JWT_SECRET
 export MAIL_ADMIN_USER=tester
 MAIL_ADMIN_PASS_HASH="$("$PYTHON" -c 'import bcrypt; print(bcrypt.hashpw(b"integration-test-pw", bcrypt.gensalt(4)).decode())')"; export MAIL_ADMIN_PASS_HASH
 export MAIL_ADMIN_DB_HOST=127.0.0.1 MAIL_ADMIN_DB_PORT="$PORT" MAIL_ADMIN_DB_USER=mailuser MAIL_ADMIN_DB_NAME=mailserver
 MAIL_ADMIN_DB_PASS="$(cat "$T/dbpass")"; export MAIL_ADMIN_DB_PASS
-export MAIL_ADMIN_MAILDATA_PATH="$T/mail/homes"
-export MAIL_ADMIN_HELPER="$ROOT/deploy/sbin/mail-admin-helper" MAIL_ADMIN_SUDO="" MAIL_ADMIN_ENV_FILE="$T/api.env" MAIL_ADMIN_HELPER_ETC="$T/etc"
+export MAIL_ADMIN_MAILDATA_PATH="$T/root/var/vmail/homes"
+export MAIL_ADMIN_HELPER_PATH="$ROOT/deploy/sbin/mail-admin-helper" MAIL_ADMIN_SUDO="" MAIL_ADMIN_HELPER_TESTROOT="$T/root"
 export MAIL_ADMIN_DEFAULT_DOMAIN=test.example
 export TEST_TMP="$T" PYTHONDONTWRITEBYTECODE=1
 # the API writes its JSON state next to the code; keep that out of the repo during the test
-rm -rf "$T/app" && mkdir -p "$T/app" && cp -r "$ROOT/api" "$T/app/api" && cp "$ROOT/VERSION" "$T/app/VERSION"
+rm -rf "$T/app" && mkdir -p "$T/app" && cp -R "$ROOT/api" "$T/app/api" && cp "$ROOT/VERSION" "$T/app/VERSION"
 rm -rf "$T/app/api/data" && mkdir -p "$T/app/api/data"
 
 echo "== API tests"

@@ -3,9 +3,8 @@ import os
 import subprocess
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from api import privileged
 from api.auth import require_permission
-from api.config import SETTINGS_FILE, AMAVIS_OVERRIDE_FILE
+from api.config import SETTINGS_FILE, AMAVIS_OVERRIDE_FILE, HELPER
 
 router = APIRouter()
 
@@ -25,28 +24,10 @@ def read_settings():
 
 
 def write_amavis_override(threshold: float):
-    tag_level = max(1.0, threshold - 3)
-    content = f"""use strict;
-
-#
-# Place your configuration directives here.  They will override those in
-# earlier files.
-#
-# See /usr/share/doc/amavisd-new/ for documentation and examples of
-# the directives you can use in this file
-#
-# 以下由 Mail Admin 後台自動產生，請透過後台「系統設定」頁調整，不要手動修改
-$sa_tag_level_deflt  = {tag_level};
-$sa_tag2_level_deflt = {threshold};
-$sa_kill_level_deflt = {threshold};
-
-#------------ Do not modify anything below this line -------------
-1;  # ensure a defined return
-"""
-    r = privileged.run_helper("write-amavis-override", input=content)
+    # 設定檔內容由 mail-admin-helper 依分數產生（只接受 1–30 的數字），寫入後重啟 amavis（§82）
+    r = subprocess.run([*HELPER, 'amavis-threshold', str(float(threshold))], capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         raise HTTPException(status_code=500, detail={"code": "amavis_write_failed"})
-    privileged.systemctl("restart", "amavis")
 
 
 @router.get("/", dependencies=[Depends(require_permission("settings", "view"))])

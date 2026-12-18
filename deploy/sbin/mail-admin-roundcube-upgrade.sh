@@ -3,7 +3,7 @@
 # Backs up the application directory and the roundcube database first, verifies the download against the
 # SHA-256 digest GitHub publishes for the release asset, then uses Roundcube's own installto.sh.
 # State contract: /var/lib/mail-admin-roundcube-upgrade/{status,finished_at,upgrade.log}
-# status: running | success | up_to_date | failed
+# status: running | success | up_to_date | manual_required | failed
 set -uo pipefail
 STATE_DIR=/var/lib/mail-admin-roundcube-upgrade
 RC_DIR=/var/www/roundcube
@@ -31,17 +31,35 @@ finish() {  # finish STATUS
   installed="$(sed -n "s/.*define('RCMAIL_VERSION', *'\([^']*\)').*/\1/p" "$RC_DIR/program/include/iniset.php" | head -n1)"
   echo "installed version: ${installed:-unknown}"
 
-  release_json="$(curl -fsSL --max-time 30 https://api.github.com/repos/roundcube/roundcubemail/releases/latest)"
-  latest="$(printf '%s' "$release_json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
-  digest="$(printf '%s' "$release_json" | python3 -I -c '
-import json,sys
-d=json.load(sys.stdin); n="roundcubemail-%s-complete.tar.gz" % d["tag_name"]
-print(next((a.get("digest","") for a in d["assets"] if a["name"]==n),""))')"
-  echo "latest release: $latest"
-
-  if [ "$(printf '%s\n%s\n' "$installed" "$latest" | sort -V | tail -n1)" = "$installed" ]; then
-    echo "already up to date"; exit 42
-  fi
+  # Same release series only (1.7.x -> 1.7.y). A newer series (1.7 -> 1.8) can change requirements and
+  # plugins, so it is reported as "manual_required" instead of being applied automatically.
+  releases_json="$(curl -fsSL --max-time 30 "https://api.github.com/repos/roundcube/roundcubemail/releases?per_page=30")"
+  pick="$(printf '%s' "$releases_json" | INSTALLED="$installed" python3 -I -c '
+import json, os, re, sys
+inst = os.environ["INSTALLED"]
+key = lambda v: tuple(int(x) for x in v.split("."))
+if not re.fullmatch(r"\d+\.\d+\.\d+", inst):
+    print("unknown"); sys.exit()
+rel = [r for r in json.load(sys.stdin) if not r.get("draft") and not r.get("prerelease") and re.fullmatch(r"\d+\.\d+\.\d+", r["tag_name"])]
+same = [r for r in rel if key(r["tag_name"])[:2] == key(inst)[:2] and key(r["tag_name"]) > key(inst)]
+if same:
+    r = max(same, key=lambda r: key(r["tag_name"]))
+    name = "roundcubemail-%s-complete.tar.gz" % r["tag_name"]
+    dg = next((a.get("digest", "") for a in r["assets"] if a["name"] == name), "")
+    print("upgrade", r["tag_name"], dg)
+elif any(key(r["tag_name"]) > key(inst) for r in rel):
+    print("manual")
+else:
+    print("current")
+')"
+  read -r action latest digest <<< "$pick"
+  echo "decision: ${action:-?} ${latest:-}"
+  case "${action:-}" in
+    current) echo "already up to date"; exit 42 ;;
+    manual)  echo "a newer release series exists; upgrade manually after reading the release notes"; exit 43 ;;
+    upgrade) ;;
+    *)       echo "could not determine the latest release"; exit 1 ;;
+  esac
   case "$digest" in sha256:*) ;; *) echo "GitHub did not publish a SHA-256 digest for this release; refusing to continue"; exit 1 ;; esac
 
   ts="$(date +%Y%m%d-%H%M%S)"
@@ -73,5 +91,6 @@ rc=$?
 case $rc in
   0) finish success ;;
   42) finish up_to_date ;;
+  43) finish manual_required ;;
   *) finish failed ;;
 esac

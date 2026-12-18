@@ -104,17 +104,7 @@ WEBAUTHN_ORIGIN=https://${MAIL_HOSTNAME}"
   write_file "$ENV_FILE" 640 "root:${SERVICE_USER}" "$env"
 }
 
-derive_sudoers_vars() {
-  local svc rules=""
-  for svc in $(split_list "$MANAGED_SERVICES"); do
-    rules+="${SERVICE_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart ${svc}"$'\n'
-  done
-  export RESTART_RULES="${rules%$'\n'}"
-  export AMAVIS_OVERRIDE_FILE="${AMAVIS_OVERRIDE_FILE:-/etc/amavis/conf.d/50-user}"
-}
-
 write_sudoers() {
-  derive_sudoers_vars
   local content; content="$(render sudoers/mail-admin)" || die "sudoers render failed"
   if [ "$DRY_RUN" = 1 ]; then
     echo "${C_YEL}[dry-run]${C_RST} install /etc/sudoers.d/mail-admin (validated with visudo -cf)"
@@ -126,6 +116,9 @@ write_sudoers() {
   install -m 440 -o root -g root "$tmp" /etc/sudoers.d/mail-admin
   rm -f "$tmp"
 }
+
+# weeks of audit log to keep, derived from --log-retention-days
+derive_audit_vars() { AUDIT_ROTATE_WEEKS=$(( (LOG_RETENTION_DAYS + 6) / 7 )); export AUDIT_ROTATE_WEEKS; }
 
 install_app_support() {
   local s
@@ -139,12 +132,21 @@ install_app_support() {
   install_template systemd/mail-admin.service /etc/systemd/system/mail-admin.service 644 root:root
   install_template systemd/mail-ip-lists-sync.path /etc/systemd/system/mail-ip-lists-sync.path 644 root:root
   install_template systemd/mail-ip-lists-sync.service /etc/systemd/system/mail-ip-lists-sync.service 644 root:root
+  install_template systemd/mail-admin-apt-refresh.service /etc/systemd/system/mail-admin-apt-refresh.service 644 root:root
+  derive_audit_vars
+  install_template logrotate/mail-admin-helper /etc/logrotate.d/mail-admin-helper 644 root:root
+  run install -d -m 750 -o root -g adm /var/log/mail-admin
   run systemctl daemon-reload
 
   # networks that fail2ban must never ban and that may reach the admin panel
   write_file /etc/mail-admin/trusted-networks.txt 644 root:root "$(split_list "$ADMIN_ALLOW" | grep -v '^any$' || true)"
   run touch /etc/mail-admin/whitelist-ips.txt /etc/mail-admin/blacklist-ips.txt
   run chown root:root /etc/mail-admin/whitelist-ips.txt /etc/mail-admin/blacklist-ips.txt
+  # releases before 1.2 left the password-hash file world-readable (644): tighten it on every install/upgrade
+  if [ -e /etc/dovecot/virtual-users ] && getent group dovecot >/dev/null 2>&1; then
+    run chown root:dovecot /etc/dovecot/virtual-users
+    run chmod 640 /etc/dovecot/virtual-users
+  fi
   write_sudoers
 }
 

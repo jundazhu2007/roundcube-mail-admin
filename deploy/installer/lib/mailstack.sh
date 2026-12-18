@@ -142,7 +142,7 @@ setup_dovecot() {
   fi
   backup_once /etc/dovecot/dovecot.conf
   install_template dovecot/dovecot.conf /etc/dovecot/dovecot.conf 644 root:root
-  [ -e /etc/dovecot/virtual-users ] || write_file /etc/dovecot/virtual-users 644 root:root ""
+  [ -e /etc/dovecot/virtual-users ] || write_file /etc/dovecot/virtual-users 640 root:dovecot ""
   # The distribution's conf.d/ files are not included by our minimal config; remove nothing, just stop loading them.
   if [ "$DRY_RUN" != 1 ]; then doveconf -n >/dev/null || die "dovecot configuration is invalid (doveconf failed)"; fi
   ok "Dovecot configured"
@@ -205,7 +205,8 @@ localhost"
 rebuild_virtual_users_file() {
   [ "$DRY_RUN" = 1 ] && { echo "${C_YEL}[dry-run]${C_RST} rebuild /etc/dovecot/virtual-users from the database"; return 0; }
   mariadb -N -B "$DB_NAME" -e "SELECT CONCAT(email, ':', password) FROM users WHERE active=1" > /etc/dovecot/virtual-users.new
-  chmod 644 /etc/dovecot/virtual-users.new
+  chown root:dovecot /etc/dovecot/virtual-users.new
+  chmod 640 /etc/dovecot/virtual-users.new
   mv -f /etc/dovecot/virtual-users.new /etc/dovecot/virtual-users
 }
 

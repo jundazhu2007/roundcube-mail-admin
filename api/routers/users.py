@@ -6,8 +6,7 @@ import mysql.connector
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from api.auth import require_permission
-from api import privileged
-from api.config import DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME, MAILDATA_PATH, DEFAULT_MAIL_DOMAIN
+from api.config import DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME, MAILDATA_PATH, HELPER, DEFAULT_MAIL_DOMAIN
 
 router = APIRouter()
 
@@ -15,9 +14,10 @@ LOCAL_PART_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}$")
 
 
 def _is_safe_local_part(name: str) -> bool:
-    """The username becomes a directory name under MAILDATA_PATH (and is passed to `sudo rm -rf` on delete),
-    so '.', '..' and anything that starts/ends with a dot or contains '..' must never be accepted."""
+    """The username becomes a directory name under MAILDATA_PATH, so '.', '..' and anything that starts/ends
+    with a dot or contains '..' must never be accepted (defence in depth - the helper checks as well)."""
     return bool(LOCAL_PART_RE.match(name)) and not name.startswith(".") and not name.endswith(".") and ".." not in name
+
 DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 MIN_PASSWORD_LENGTH = 12
 
@@ -28,14 +28,14 @@ _maildir_size_cache = {}
 
 
 def _maildir_size_mb(domain, username):
-    key = (domain, username)
-    hit = _maildir_size_cache.get(key)
+    maildir = (domain, username)
+    hit = _maildir_size_cache.get(maildir)
     if hit and time.time() - hit[1] < MAILDIR_SIZE_TTL:
         return hit[0]
-    # Mailboxes belong to vmail:vmail and are not readable by the service account: ask the privileged helper
-    r = privileged.run_helper("maildir-size", domain, username)
+    # Maildir 屬於 vmail:vmail，後台沒有讀取權限 → mail-admin-helper（§82）
+    r = subprocess.run([*HELPER, 'maildir-size', domain, username], capture_output=True, text=True, timeout=150)
     size = (r.stdout.strip() if r.returncode == 0 else "0") or "0"
-    _maildir_size_cache[key] = (size, time.time())
+    _maildir_size_cache[maildir] = (size, time.time())
     return size
 
 
@@ -52,7 +52,8 @@ def rebuild_virtual_users():
     rows = cursor.fetchall()
     db.close()
     content = "".join(f"{email}:{pw_hash}\n" for email, pw_hash in rows)
-    r = privileged.run_helper("write-virtual-users", input=content)
+    # mail-admin-helper 驗證每一行格式後原子替換，權限固定 640 root:dovecot（§82）
+    r = subprocess.run([*HELPER, 'users-file-write'], input=content, capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise HTTPException(status_code=500, detail={"code": "virtual_users_write_failed"})
 
@@ -139,9 +140,7 @@ def create_user(user: UserCreate):
         raise HTTPException(status_code=400, detail={"code": "email_exists"})
     db.close()
 
-    r = privileged.run_helper("maildir-create", user.domain, user.username)
-    if r.returncode != 0:
-        raise HTTPException(status_code=500, detail={"code": "maildir_create_failed"})
+    subprocess.run([*HELPER, 'maildir-create', user.domain, user.username], capture_output=True, timeout=60)
 
     rebuild_virtual_users()
 
@@ -169,7 +168,7 @@ def delete_user(email: str):
     db.close()
 
     if _is_safe_local_part(username) and DOMAIN_RE.match(domain):
-        privileged.run_helper("maildir-delete", domain, username)
+        subprocess.run([*HELPER, 'maildir-delete', domain, username], capture_output=True, timeout=300)
 
     rebuild_virtual_users()
     return {"status": "ok"}

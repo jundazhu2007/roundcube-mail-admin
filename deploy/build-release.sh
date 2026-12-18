@@ -18,7 +18,7 @@ top="mail-admin-${version}"
 
 git archive --format=tar --prefix="${top}/" HEAD | tar -x -C "$stage"
 rm -rf "${stage:?}/${top}/tests" "${stage:?}/${top}/.github"
-cp -r frontend/dist "$stage/$top/frontend/dist"
+cp -R frontend/dist "$stage/$top/frontend/dist"
 printf '%s\n' "$version" > "$stage/$top/VERSION"
 
 # reproducible archive: sorted names, fixed owner, mtime of the commit

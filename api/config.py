@@ -1,4 +1,5 @@
 import os
+import shlex
 
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
@@ -12,6 +13,13 @@ PASSKEYS_FILE = os.path.join(_DATA_DIR, "passkeys.json")
 ADMINS_FILE = os.path.join(_DATA_DIR, "admins.json")
 IP_LISTS_FILE = os.path.join(_DATA_DIR, "ip_lists.json")
 NOTIFICATIONS_FILE = os.path.join(_DATA_DIR, "notifications.json")
+
+# Privilege: the API is not root. It may run exactly one root program through sudo (the helper, which validates
+# every argument and logs every call) plus the maintenance scripts in deploy/sbin. Tests set MAIL_ADMIN_SUDO=""
+# to run the helper directly.
+SUDO = shlex.split(os.environ.get("MAIL_ADMIN_SUDO", "sudo -n"))
+HELPER = [*SUDO, os.environ.get("MAIL_ADMIN_HELPER_PATH", "/usr/local/sbin/mail-admin-helper")]
+
 IP_WHITELIST_SYNC_FILE = os.environ.get("MAIL_ADMIN_IP_WHITELIST_FILE", "/etc/mail-admin/whitelist-ips.txt")
 IP_BLACKLIST_SYNC_FILE = os.environ.get("MAIL_ADMIN_IP_BLACKLIST_FILE", "/etc/mail-admin/blacklist-ips.txt")
 SECRET_KEY = os.environ["MAIL_ADMIN_JWT_SECRET"]

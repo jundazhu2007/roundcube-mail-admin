@@ -1,13 +1,12 @@
 from fastapi import APIRouter, Depends
-from api import privileged
 from api.auth import require_permission, require_super_admin
-from api.config import MAILDATA_PATH, MAILDATA_MOUNT
 from api.routers.notifications import add_notification_once
 import ipaddress
 import math
 import os
 import re
 import subprocess
+from api.config import HELPER, MAILDATA_PATH, MAILDATA_MOUNT
 import time
 
 router = APIRouter()
@@ -84,7 +83,7 @@ def check_and_notify_health():
 def restart_service(service: str):
     if service not in SERVICES:
         return {"error": {"code": "service_not_allowed"}}
-    privileged.systemctl("restart", service)
+    subprocess.run([*HELPER, "service-restart", service], capture_output=True, timeout=150)
     return {"status": "ok", "service": service}
 
 def _meminfo_mb():
@@ -124,8 +123,7 @@ def system_info():
     cpu = run("top -bn1 | grep 'Cpu(s)' | awk '{print $2}'")
     used, total = _meminfo_mb()
     # 郵件儲存若是獨立掛載（NFS/NAS/另一顆碟）就檢查掛載點；本機碟則只確認目錄存在
-    storage_ok = os.path.ismount(MAILDATA_MOUNT) if MAILDATA_MOUNT else os.path.isdir(MAILDATA_PATH)
-    nfs_mounted = storage_ok
+    nfs_mounted = os.path.ismount(MAILDATA_MOUNT) if MAILDATA_MOUNT else os.path.isdir(MAILDATA_PATH)
     return {
         "cpu": cpu,
         "memory": f"{used}/{total}",
@@ -232,12 +230,12 @@ def reboot_system():
     """重開機。高風險操作，只有 super_admin 能用，前端有二次確認。
     `systemctl reboot` 只是把請求送給 systemd（PID 1）就會立刻返回，
     真正關閉服務/重開機是 systemd 之後才執行的，所以這支 API 來得及先回應 200。"""
-    subprocess.Popen([*privileged._PREFIX, "systemctl", "reboot"])
+    subprocess.Popen([*HELPER, "power", "reboot"])
     return {"status": "ok", "action": "reboot"}
 
 
 @router.post("/power/shutdown", dependencies=[Depends(require_super_admin())])
 def shutdown_system():
     """關機。高風險操作，只有 super_admin 能用，前端有二次確認。"""
-    subprocess.Popen([*privileged._PREFIX, "systemctl", "poweroff"])
+    subprocess.Popen([*HELPER, "power", "poweroff"])
     return {"status": "ok", "action": "shutdown"}

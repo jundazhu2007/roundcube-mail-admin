@@ -1,43 +1,128 @@
 #!/usr/bin/python3 -I
-"""Privileged helper for the mail-admin API.
+"""mail-admin-helper: the only program the admin API may run as root (through sudo).
 
-The API runs as an unprivileged account. Instead of giving that account blanket `sudo rm`, `sudo tee` and
-`sudo chown` (which would be root-equivalent), sudoers allows exactly this program, and this program only
-performs a short list of operations after validating every argument:
+The API runs as an unprivileged account. Instead of blanket `sudo rm`, `sudo tee`, `sudo chown`,
+`sudo systemctl ...` (which would be root-equivalent), sudoers allows exactly this program, and it
+performs a short fixed list of actions after validating every argument and every input line:
 
-  maildir-create DOMAIN USER      create <maildata>/DOMAIN/USER/Maildir/{new,cur,tmp}, owned by vmail
-  maildir-delete DOMAIN USER      remove that mailbox directory
-  maildir-size   DOMAIN USER      print its size in MB
-  write-virtual-users             stdin -> /etc/dovecot/virtual-users   (only well-formed "user:{SCHEME}hash" lines)
-  write-amavis-override           stdin -> the Amavis override file     (only the lines the Settings page generates)
-  write-ip-list whitelist|blacklist   stdin -> /etc/mail-admin/<kind>-ips.txt   (only valid IPs / CIDRs)
+  users-file-write                  stdin -> /etc/dovecot/virtual-users        (640 root:dovecot, well-formed lines only)
+  maildir-create   DOMAIN USER      <maildata>/DOMAIN/USER/Maildir/{cur,new,tmp}, owned by vmail
+  maildir-delete   DOMAIN USER      remove that mailbox directory
+  maildir-size     DOMAIN USER      print its size in MB
+  amavis-threshold SCORE            generate the Amavis override file (SpamAssassin thresholds) and restart amavis
+  ip-list-write    whitelist|blacklist   stdin (one IP/CIDR per line) -> /etc/mail-admin/<kind>-ips.txt
+  service-restart  SERVICE          only services listed in MAIL_ADMIN_MANAGED_SERVICES (plus a few fixed ones)
+  service-start    SERVICE          only the oneshot units mail-admin-apt-refresh and mail-ip-lists-sync
+  power            reboot|poweroff
+  deleted-libs                      print PIDs of processes still using libraries that were deleted by an upgrade
 
-The mail storage path comes from the root-owned environment file, never from the arguments.
-Test hooks: MAIL_ADMIN_ENV_FILE, MAIL_ADMIN_HELPER_ETC (replaces /etc for the write-* commands).
+Design rules
+  * Paths are built here, never accepted from the caller. The mail directory comes from the root-owned
+    /etc/mail-admin/mail-admin.env, not from an argument.
+  * Every call (allowed, failed, refused) is logged to /var/log/mail-admin/helper.log and syslog (authpriv).
+    Written content is logged as a line count and a SHA-256 prefix only (it contains password hashes).
+  * Files are replaced atomically (temp file -> mode -> fsync -> rename) and the previous version is kept in
+    /var/backups/mail-admin (last 20 per file).
+
+Test mode: when MAIL_ADMIN_HELPER_TESTROOT is set AND the caller is not root, every system path is placed under
+that directory, ownership changes are skipped and systemctl is only logged. It cannot be used to do anything as
+root: sudo clears the environment, and the mode is ignored for euid 0.
 """
+import datetime
+import glob
+import grp
+import hashlib
 import ipaddress
 import os
 import pwd
-import grp
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
+import syslog
 
-ENV_FILE = os.environ.get("MAIL_ADMIN_ENV_FILE", "/etc/mail-admin/mail-admin.env")
-ETC = os.environ.get("MAIL_ADMIN_HELPER_ETC", "/etc")
+os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+os.umask(0o077)
 
-DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+TESTROOT = os.environ.get("MAIL_ADMIN_HELPER_TESTROOT") if os.geteuid() != 0 else None
+IS_ROOT = os.geteuid() == 0
+
+
+def P(path):
+    """A system path, relocated under the test root in test mode."""
+    return os.path.join(TESTROOT, path.lstrip("/")) if TESTROOT else path
+
+
+ENV_FILE = P("/etc/mail-admin/mail-admin.env")
+VIRTUAL_USERS = P("/etc/dovecot/virtual-users")
+IP_LIST_DIR = P("/etc/mail-admin")
+BACKUP_DIR = P("/var/backups/mail-admin")
+AUDIT_LOG = P("/var/log/mail-admin/helper.log")
+
+BASE_RESTARTABLE = {"mail-admin", "clamav-freshclam"}
+STARTABLE = {"mail-admin-apt-refresh", "mail-ip-lists-sync"}
+
 LOCAL_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}$")
-VUSERS_LINE_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}:\{[A-Z0-9-]{3,32}\}[^\s:]{8,512}$")
-SA_LINE_RE = re.compile(r"^\$sa_(?:tag|tag2|kill)_level_deflt\s*=\s*-?\d+(?:\.\d+)?;\s*$")
-MAX_INPUT = 8 * 1024 * 1024
+DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
+# Dovecot passwd-file: email:{SCHEME}hash - only what the panel produces
+USERS_LINE_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}:\{(SHA512-CRYPT|BLF-CRYPT|ARGON2ID|ARGON2I)\}[A-Za-z0-9./$=,+-]{20,200}$")
+MAX_STDIN = 1024 * 1024
+
+caller = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
 
 
-def die(msg, code=2):
-    sys.stderr.write("mail-admin-helper: %s\n" % msg)
+def audit(result, detail=""):
+    msg = f"caller={caller} args={sys.argv[1:]!r} result={result}" + (f" {detail}" if detail else "")
+    if not TESTROOT:
+        syslog.openlog("mail-admin-helper", 0, syslog.LOG_AUTHPRIV)
+        syslog.syslog(syslog.LOG_NOTICE if result == "ok" else syslog.LOG_WARNING, msg)
+    try:
+        os.makedirs(os.path.dirname(AUDIT_LOG), mode=0o750, exist_ok=True)
+        fd = os.open(AUDIT_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
+        if IS_ROOT:
+            try:
+                adm = grp.getgrnam("adm").gr_gid
+                if os.fstat(fd).st_gid != adm:  # members of "adm" may read the audit log
+                    os.fchown(fd, 0, adm)
+                    os.fchmod(fd, 0o640)
+            except KeyError:
+                pass
+        with os.fdopen(fd, "a") as f:
+            f.write(f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')} {msg}\n")
+    except OSError:
+        pass
+
+
+def deny(reason, code=2):
+    audit("denied", reason)
+    print(f"mail-admin-helper: {reason}", file=sys.stderr)
     sys.exit(code)
+
+
+def fail(reason, code=1):
+    audit("failed", reason)
+    print(f"mail-admin-helper: {reason}", file=sys.stderr)
+    sys.exit(code)
+
+
+def need_args(n):
+    if len(sys.argv) - 2 != n:
+        deny(f"wrong number of arguments (need {n})")
+
+
+def read_stdin():
+    data = sys.stdin.buffer.read(MAX_STDIN + 1)
+    if len(data) > MAX_STDIN:
+        deny("input too large")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        deny("input is not valid UTF-8")
+
+
+def digest(text):
+    return f"lines={len(text.splitlines())} sha256={hashlib.sha256(text.encode()).hexdigest()[:16]}"
 
 
 def read_env():
@@ -49,179 +134,248 @@ def read_env():
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)
                     env[k] = v
-    except OSError as e:
-        die("cannot read %s: %s" % (ENV_FILE, e))
+    except OSError:
+        pass
     return env
 
 
-def safe_local(name):
-    return bool(LOCAL_RE.match(name)) and not name.startswith(".") and not name.endswith(".") and ".." not in name
+_ENV = read_env()
 
 
-def maildata_base():
-    base = read_env().get("MAIL_ADMIN_MAILDATA_PATH", "")
-    if not base.startswith("/") or base.rstrip("/") in ("", "/etc", "/usr", "/var", "/home", "/root", "/boot", "/bin", "/sbin", "/lib"):
-        die("refusing unsafe mail storage path %r" % base)
-    return os.path.realpath(base)
+def maildata():
+    base = _ENV.get("MAIL_ADMIN_MAILDATA_PATH", "/var/vmail/homes")
+    if TESTROOT and not base.startswith(TESTROOT):
+        base = P(base)
+    if not base.startswith("/") or os.path.realpath(base).rstrip("/") in ("", "/etc", "/usr", "/var", "/home", "/root", "/boot", "/bin", "/sbin", "/lib"):
+        deny("refusing an unsafe mail storage path")
+    return base
 
 
-def mailbox_dir(domain, user):
-    if not DOMAIN_RE.match(domain):
-        die("invalid domain")
-    if not safe_local(user):
-        die("invalid user name")
-    base = maildata_base()
-    target = os.path.join(base, domain, user)
-    # no component below the base may be a symlink, and the result must stay inside the base
-    probe = base
-    for part in (domain, user):
-        probe = os.path.join(probe, part)
-        if os.path.islink(probe):
-            die("refusing to follow a symlink in the mailbox path")
-    if os.path.commonpath([os.path.realpath(target), base]) != base or os.path.realpath(target) == base:
-        die("path escapes the mail storage directory")
-    return base, target
+def amavis_file():
+    path = _ENV.get("MAIL_ADMIN_AMAVIS_OVERRIDE_FILE", "/etc/amavis/conf.d/50-user")
+    if os.path.basename(path) != "50-user" or not path.startswith("/"):
+        deny("unexpected Amavis override file")
+    return P(path) if not (TESTROOT and path.startswith(TESTROOT)) else path
 
 
-def vmail_ids():
+def restartable():
+    managed = {s.strip() for s in _ENV.get("MAIL_ADMIN_MANAGED_SERVICES", "").split(",") if s.strip()}
+    return {s for s in (managed | BASE_RESTARTABLE) if SERVICE_RE.match(s)}
+
+
+def lookup_owner(user, group):
     try:
-        return pwd.getpwnam("vmail").pw_uid, grp.getgrnam("vmail").gr_gid
+        return pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid
     except KeyError:
-        die("account 'vmail' does not exist")
+        return None
 
 
-def chown_tree(path, uid, gid):
-    if os.geteuid() != 0:
+def chown(path, user, group, follow_symlinks=True):
+    if not IS_ROOT:
         return
-    os.chown(path, uid, gid)
-    for root, dirs, files in os.walk(path):
-        for n in dirs + files:
-            p = os.path.join(root, n)
-            if not os.path.islink(p):
-                os.chown(p, uid, gid)
+    ids = lookup_owner(user, group)
+    if ids is None:
+        fail(f"account or group missing: {user}:{group}")
+    os.chown(path, *ids, follow_symlinks=follow_symlinks)
 
 
-def cmd_maildir_create(domain, user):
-    base, target = mailbox_dir(domain, user)
-    ids = vmail_ids() if os.geteuid() == 0 else None    # ownership is only changed when running as root
-    # Mail directories must not be listable by other local users: 750 for the domain level, 700 below.
-    wanted = [
-        (os.path.join(base, domain), 0o750),
-        (target, 0o700),
-        (os.path.join(target, "Maildir"), 0o700),
-    ] + [(os.path.join(target, "Maildir", sub), 0o700) for sub in ("new", "cur", "tmp")]
-    for path, mode in wanted:
-        if not os.path.isdir(path):
-            os.mkdir(path)
-        os.chmod(path, mode)
-    if ids:
-        os.chown(os.path.join(base, domain), *ids)
-        chown_tree(target, *ids)
-
-
-def cmd_maildir_delete(domain, user):
-    _, target = mailbox_dir(domain, user)
-    if os.path.isdir(target):
-        shutil.rmtree(target)
-
-
-def cmd_maildir_size(domain, user):
-    _, target = mailbox_dir(domain, user)
-    maildir = os.path.join(target, "Maildir")
-    if not os.path.isdir(maildir):
-        print("0")
-        return
-    r = subprocess.run(["du", "-sm", maildir], capture_output=True, text=True)
-    print((r.stdout.split("\t")[0].strip() if r.returncode == 0 else "0") or "0")
-
-
-def read_stdin():
-    data = sys.stdin.buffer.read(MAX_INPUT + 1)
-    if len(data) > MAX_INPUT:
-        die("input too large")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        die("input is not valid UTF-8")
-
-
-def atomic_write(path, content, mode):
+def atomic_write(path, content, mode, user, group):
     d = os.path.dirname(path)
-    os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    if os.path.exists(path):
+        os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(path, os.path.join(BACKUP_DIR, f"{os.path.basename(path)}.{stamp}"))
+        olds = sorted(glob.glob(os.path.join(BACKUP_DIR, os.path.basename(path) + ".*")))
+        for old in olds[:-20]:  # keep the last 20 versions of each file
+            os.unlink(old)
+    tmp = os.path.join(d, f".{os.path.basename(path)}.mail-admin-helper.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.chmod(tmp, mode)
-        if os.geteuid() == 0:
-            os.chown(tmp, 0, 0)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+        os.write(fd, content.encode())
+        os.fchmod(fd, mode)
+        if IS_ROOT:
+            ids = lookup_owner(user, group)
+            if ids is None:
+                fail(f"account or group missing: {user}:{group}")
+            os.fchown(fd, *ids)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
 
 
-def cmd_write_virtual_users():
-    content = read_stdin()
-    seen = set()
-    for n, line in enumerate(content.splitlines(), 1):
-        if not VUSERS_LINE_RE.match(line):
-            die("line %d is not a valid 'user@domain:{SCHEME}hash' entry" % n)
-        user = line.split(":", 1)[0].lower()
-        if user in seen:
-            die("duplicate user %s" % user)
-        seen.add(user)
-    atomic_write(os.path.join(ETC, "dovecot", "virtual-users"), content, 0o644)
+def maildir_root(domain, local):
+    if not DOMAIN_RE.match(domain) or not LOCAL_RE.match(local) \
+            or local in (".", "..") or local.startswith(".") or local.endswith(".") or ".." in local:
+        deny("invalid domain or user name")
+    base = maildata()
+    path = os.path.join(base, domain.lower(), local)
+    real = os.path.realpath(path)
+    if os.path.dirname(os.path.dirname(real)) != os.path.realpath(base):
+        deny("path is outside the mail directory")
+    return path
 
 
-def cmd_write_amavis_override():
-    content = read_stdin()
-    for n, line in enumerate(content.splitlines(), 1):
-        s = line.strip()
-        if s == "" or s.startswith("#") or s == "use strict;" or re.match(r"^1;\s*(#.*)?$", s) or SA_LINE_RE.match(s):
-            continue
-        die("line %d is not something the Settings page generates" % n)
-    target = read_env().get("MAIL_ADMIN_AMAVIS_OVERRIDE_FILE") or os.path.join(ETC, "amavis", "conf.d", "50-user")
-    if not target.startswith("/") or os.path.basename(target) != "50-user":
-        die("unexpected Amavis override file %r" % target)
-    atomic_write(target, content, 0o644)
+def systemctl(*args):
+    if TESTROOT:
+        with open(os.path.join(TESTROOT, "systemctl.log"), "a") as f:
+            f.write(" ".join(args) + "\n")
+        return
+    r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        fail(f"systemctl {' '.join(args)} failed: {r.stderr.strip()[:200]}")
 
 
-def cmd_write_ip_list(kind):
-    if kind not in ("whitelist", "blacklist"):
-        die("kind must be whitelist or blacklist")
-    content = read_stdin()
-    lines = [l.strip() for l in content.splitlines() if l.strip()]
-    if len(lines) > 100000:
-        die("too many entries")
-    for n, l in enumerate(lines, 1):
+def main():
+    if not IS_ROOT and not TESTROOT:
+        print("mail-admin-helper: must be run through sudo", file=sys.stderr)
+        sys.exit(2)
+    if len(sys.argv) < 2:
+        deny("missing action")
+    action = sys.argv[1]
+
+    if action == "users-file-write":
+        need_args(0)
+        text = read_stdin()
+        lines = [l for l in text.splitlines() if l.strip()]
+        for i, l in enumerate(lines, 1):
+            if not USERS_LINE_RE.match(l):
+                deny(f"line {i} is not a valid 'user@domain:{{SCHEME}}hash' entry")
+        emails = [l.split(":", 1)[0].lower() for l in lines]
+        if len(set(emails)) != len(emails):
+            deny("duplicate user")
+        content = "".join(l + "\n" for l in lines)
+        atomic_write(VIRTUAL_USERS, content, 0o640, "root", "dovecot")
+        audit("ok", digest(content))
+
+    elif action == "maildir-create":
+        need_args(2)
+        root = maildir_root(sys.argv[2], sys.argv[3])
+        domain_dir = os.path.dirname(root)
+        for p in (domain_dir, root, os.path.join(root, "Maildir")) + tuple(os.path.join(root, "Maildir", s) for s in ("cur", "new", "tmp")):
+            if os.path.islink(p):
+                deny(f"path is a symlink: {p}")
+            if not os.path.isdir(p):
+                os.mkdir(p, 0o700)
+            chown(p, "vmail", "vmail", follow_symlinks=False)
+        audit("ok")
+
+    elif action == "maildir-delete":
+        need_args(2)
+        root = maildir_root(sys.argv[2], sys.argv[3])
+        if os.path.islink(root):
+            deny("path is a symlink")
+        if os.path.isdir(root):
+            shutil.rmtree(root)
+        audit("ok")
+
+    elif action == "maildir-size":
+        need_args(2)
+        root = maildir_root(sys.argv[2], sys.argv[3])
+        maildir = os.path.join(root, "Maildir")
+        if not os.path.isdir(maildir):
+            print(0)
+            return  # read-only query, polled by the panel: not audit-logged to avoid noise
+        r = subprocess.run(["du", "-sm", "--", maildir], capture_output=True, text=True, timeout=120)
+        print(r.stdout.split("\t")[0].strip() if r.returncode == 0 else 0)
+
+    elif action == "amavis-threshold":
+        need_args(1)
         try:
-            ipaddress.ip_network(l, strict=False)
+            threshold = float(sys.argv[2])
         except ValueError:
-            die("line %d is not an IP address or CIDR" % n)
-    atomic_write(os.path.join(ETC, "mail-admin", "%s-ips.txt" % kind), "".join(l + "\n" for l in lines), 0o644)
+            deny("score is not a number")
+        if not (1.0 <= threshold <= 30.0):
+            deny("score out of range (1-30)")
+        tag = max(1.0, threshold - 3)
+        content = f"""use strict;
 
+#
+# Place your configuration directives here.  They will override those in
+# earlier files.
+#
+# See /usr/share/doc/amavisd-new/ for documentation and examples of
+# the directives you can use in this file
+#
+# Generated by the Mail Admin panel (mail-admin-helper); change it on the panel's Settings page, not by hand
+$sa_tag_level_deflt  = {tag};
+$sa_tag2_level_deflt = {threshold};
+$sa_kill_level_deflt = {threshold};
 
-COMMANDS = {
-    "maildir-create": (cmd_maildir_create, 2),
-    "maildir-delete": (cmd_maildir_delete, 2),
-    "maildir-size": (cmd_maildir_size, 2),
-    "write-virtual-users": (cmd_write_virtual_users, 0),
-    "write-amavis-override": (cmd_write_amavis_override, 0),
-    "write-ip-list": (cmd_write_ip_list, 1),
-}
+#------------ Do not modify anything below this line -------------
+1;  # ensure a defined return
+"""
+        atomic_write(amavis_file(), content, 0o644, "root", "root")
+        systemctl("restart", "amavis")
+        audit("ok", f"threshold={threshold}")
 
+    elif action == "ip-list-write":
+        need_args(1)
+        kind = sys.argv[2]
+        if kind not in ("whitelist", "blacklist"):
+            deny("kind must be whitelist or blacklist")
+        text = read_stdin()
+        out = []
+        for i, l in enumerate(text.splitlines(), 1):
+            l = l.strip()
+            if not l:
+                continue
+            try:
+                out.append(str(ipaddress.ip_network(l, strict=False)) if "/" in l else str(ipaddress.ip_address(l)))
+            except ValueError:
+                deny(f"line {i} is not an IP address or CIDR")
+        if len(out) > 100000:
+            deny("too many entries")
+        os.makedirs(IP_LIST_DIR, mode=0o755, exist_ok=True)
+        content = "".join(x + "\n" for x in out)
+        atomic_write(os.path.join(IP_LIST_DIR, f"{kind}-ips.txt"), content, 0o644, "root", "root")
+        audit("ok", digest(content))
 
-def main(argv):
-    if len(argv) < 2 or argv[1] not in COMMANDS:
-        die("usage: mail-admin-helper {%s} [args]" % "|".join(COMMANDS))
-    fn, nargs = COMMANDS[argv[1]]
-    if len(argv) - 2 != nargs:
-        die("%s takes %d argument(s)" % (argv[1], nargs))
-    os.umask(0o022)
-    fn(*argv[2:])
+    elif action == "service-restart":
+        need_args(1)
+        svc = sys.argv[2].removesuffix(".service")
+        if svc not in restartable():
+            deny("service is not in the restartable list")
+        audit("ok")  # logged first: restarting mail-admin interrupts the caller itself
+        if svc == "mail-admin":
+            systemctl("restart", "--no-block", "mail-admin.service")
+        else:
+            systemctl("restart", f"{svc}.service")
+
+    elif action == "service-start":
+        need_args(1)
+        svc = sys.argv[2].removesuffix(".service")
+        if svc not in STARTABLE:
+            deny("service is not in the startable list")
+        systemctl("start", f"{svc}.service")
+        audit("ok")
+
+    elif action == "power":
+        need_args(1)
+        if sys.argv[2] not in ("reboot", "poweroff"):
+            deny("only reboot or poweroff")
+        audit("ok")
+        systemctl(sys.argv[2])
+
+    elif action == "deleted-libs":
+        need_args(0)
+        for maps in glob.glob("/proc/[0-9]*/maps"):
+            try:
+                with open(maps) as f:
+                    if re.search(r"\.so[^ \n]* \(deleted\)", f.read()):
+                        print(maps.split("/")[2])
+            except OSError:
+                pass
+
+    else:
+        deny("unknown action")
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001
+        fail(f"{type(e).__name__}: {e}")

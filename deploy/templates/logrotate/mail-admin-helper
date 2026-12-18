@@ -1,0 +1,10 @@
+# Managed by the mail-admin installer. Audit log of every privileged action the panel performed.
+/var/log/mail-admin/*.log {
+    weekly
+    rotate @AUDIT_ROTATE_WEEKS@
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 640 root adm
+}
