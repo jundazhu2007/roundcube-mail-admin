@@ -10,7 +10,39 @@ virus scans and Roundcube upgrades, a security overview, passkey (WebAuthn) logi
 
 [繁體中文說明 → docs/SETUP.zh-TW.md](docs/SETUP.zh-TW.md)
 
-> **Status: 1.1 (beta).** The pieces are validated against the real Postfix 3.10, Dovecot 2.4, Apache 2.4,
+![Dashboard](docs/screenshots/dashboard.png)
+
+## The admin panel
+
+Everything below is the real panel running against **fictional demo data** (example.com mailboxes, documentation
+IP ranges) – see [`tests/screenshots`](tests/screenshots) to regenerate them.
+
+| | |
+|---|---|
+| ![Security Center](docs/screenshots/security.png) | ![IP whitelist / blacklist](docs/screenshots/ip-lists.png) |
+| **Security Center** – attack trend, bans per jail, source countries, currently banned IPs with RDAP/GeoIP details | **IP whitelist / blacklist** – search, bulk add/delete, auto-blacklist for repeat offenders, blocked ranges |
+| ![System updates](docs/screenshots/system-updates-software.png) | ![Restart needed](docs/screenshots/system-updates-restart.png) |
+| **System updates** – tracked software with current/latest version and source, Roundcube, PHP, pending packages | **Restart needed** – kernel and services still running old libraries after an upgrade |
+| ![Webmail logins](docs/screenshots/webmail-logins.png) | ![Services](docs/screenshots/services.png) |
+| **Webmail login history** – source, device and country of every login, failures highlighted | **Services** – status and restart of every mail service, power controls |
+| ![Live monitor](docs/screenshots/monitor.png) | ![Notifications](docs/screenshots/notifications.png) |
+| **Live monitor** – CPU, memory, network and disk I/O in real time | **Notifications** – service down, security updates, auto-blacklisted IPs, reboot needed |
+
+<details>
+<summary>More screenshots: users, domains, aliases, logs, settings, admin accounts, dark theme, other languages</summary>
+
+| | |
+|---|---|
+| ![Users](docs/screenshots/users.png) | ![Domains](docs/screenshots/domains.png) |
+| ![Aliases](docs/screenshots/aliases.png) | ![Mail logs](docs/screenshots/logs.png) |
+| ![Admin login history](docs/screenshots/admin-logins.png) | ![Admin accounts](docs/screenshots/admins.png) |
+| ![Settings](docs/screenshots/settings.png) | ![Statistics](docs/screenshots/stats.png) |
+| ![System updates overview](docs/screenshots/system-updates.png) | ![Login](docs/screenshots/login.png) |
+| ![Dark theme](docs/screenshots/dashboard-dark.png) | ![Traditional Chinese UI](docs/screenshots/dashboard-zh-TW.png) |
+
+</details>
+
+> **Status: 1.2 (beta).** The pieces are validated against the real Postfix 3.10, Dovecot 2.4, Apache 2.4,
 > PHP 8.5 and MariaDB 11.8 that Ubuntu 26.04 ships (see [Testing](#testing)), but the installer has not yet been
 > run end-to-end on a large number of clean servers. Try it on a fresh VM first and
 > [open an issue](https://github.com/jundazhu2007/roundcube-mail-admin/issues) if anything misbehaves.
@@ -116,8 +148,9 @@ flowchart TB
   database on every change.
 * **Least privilege**: the API runs as an unprivileged account. It may run exactly one root program through
   sudo – `mail-admin-helper` – which validates every argument and input line (mailbox paths cannot escape the
-  mail directory, the password file only accepts well-formed entries, …), plus a short list of fixed
-  `systemctl` and maintenance-script commands. No blanket `sudo rm/tee/chown`.
+  mail directory, the password file only accepts well-formed entries, services and power actions are limited to
+  a fixed list, …) and **logs every call** to `/var/log/mail-admin/helper.log`, plus four fixed maintenance
+  scripts. No blanket `sudo rm/tee/chown/systemctl`.
 * **Admin access is network-restricted** by Apache (`/admin`, `/api`) and protected by bcrypt passwords,
   JWTs, login lockout and optional passkeys.
 
@@ -133,7 +166,8 @@ What is automatically checked (run in CI, and runnable locally):
 * `bash tests/integration/run.sh` – starts a throwaway MariaDB, runs the installer's real database setup, then
   drives the API (domains, mailboxes, aliases, settings, IP lists, deletion) through the real privileged
   helper and verifies Dovecot password hashes with `doveadm`; also attacks the helper (path traversal,
-  symlinks, injected password-file lines, injected Perl) and checks that it refuses.
+  symlinks, injected password-file lines, injected Perl) and checks that it refuses and that the audit log
+  never contains a password hash.
 * `install.sh --dry-run` walks the complete installation and prints each command.
 
 What has **not** been done yet: a full unattended run on a clean machine with real DNS and certificates.
@@ -142,6 +176,7 @@ What has **not** been done yet: a full unattended run on a clean machine with re
 
 ```bash
 ./dev-setup.sh         # venv + frontend build + .env (does not touch the system)
+bash tests/screenshots/run.sh   # rebuild docs/screenshots from a fictional demo environment
 ```
 
 Backend: FastAPI in [`api/`](api). Frontend: React + Vite in [`frontend/`](frontend). Installer, templates and

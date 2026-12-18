@@ -1,7 +1,12 @@
-# 繁體中文說明（1.1）
+# 繁體中文說明（1.2）
 
 > 英文版是主要文件：[README](../README.md)、[安裝指南 INSTALL.md](INSTALL.md)、[架構 ARCHITECTURE.md](ARCHITECTURE.md)。
 > 這份是重點整理與原理說明。
+
+## 後台畫面
+
+實際的後台畫面（**示範用的虛構資料**，沒有任何真實資訊）請見 [README](../README.md#the-admin-panel)；
+`docs/screenshots/` 內有全部截圖（含繁體中文介面 `dashboard-zh-TW.png`）。
 
 ## 這是什麼
 
@@ -87,7 +92,9 @@ flowchart TB
 - **Roundcube 有自己獨立的資料庫** `roundcube`（只存偏好設定、通訊錄），登入時直接拿使用者的帳密去問 Dovecot。
 - **最小權限**：後台 API 不是 root，也沒有一般性的 sudo。它只能透過 sudo 執行一支 `mail-admin-helper`
   （會驗證每個參數與每一行輸入：信箱路徑不能跳出郵件目錄、不能穿過 symlink、密碼檔只接受格式正確的行……），
-  以及少數固定的 `systemctl` 與維護腳本。**沒有**萬用的 `sudo rm / tee / chown`。
+  以及四支固定的維護腳本；重啟服務、重新開機 / 關機也都由這支 helper 處理（只允許固定清單內的項目）。
+  **每一次呼叫**（成功、失敗、被拒絕）都會記錄在 `/var/log/mail-admin/helper.log`。**沒有**萬用的 `sudo rm / tee / chown / systemctl`。
+  Dovecot 密碼檔為 `640 root:dovecot`，一般使用者讀不到密碼雜湊。
 - **後台限制來源網段**：Apache 用 `Require ip` 限制 `/admin` 與 `/api`，加上 bcrypt 密碼、JWT、登入失敗鎖定、Passkey。
 
 ## 安裝完成之後
@@ -127,6 +134,6 @@ sudo mail-admin-dkim-add-domain example.org              # 新增網域的 DKIM 
 
 ## 版本與測試現況
 
-這是 1.1（beta）。各個設定檔已用 Ubuntu 26.04 上的**真實** Postfix 3.10、Dovecot 2.4、Apache 2.4、PHP 8.5、
+這是 1.2（beta）。各個設定檔已用 Ubuntu 26.04 上的**真實** Postfix 3.10、Dovecot 2.4、Apache 2.4、PHP 8.5、
 visudo、systemd 驗證過，API 也已對真實的 MariaDB 11.8 與特權小幫手做過整合測試（見 README 的 Testing）；
 但「在全新機器上、使用真實 DNS 與憑證完整跑一次」還需要更多人回報，遇到問題請開 issue。

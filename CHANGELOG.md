@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.2.0] – 2026-12-18
+
+### Added
+- **Screenshots** of the admin panel in the README and `docs/screenshots/`, taken from a fictional demo
+  environment (example.com data, documentation IP ranges, invented logs and command output).
+  `bash tests/screenshots/run.sh` rebuilds them; nothing from the machine running it is shown.
+- **System updates page** reworked:
+  - *Check for updates now*: re-runs every check on demand (apt index refresh via a new
+    `mail-admin-apt-refresh.service`, Roundcube, PHP, ClamAV database) without installing anything;
+  - *Key software versions* with source, current and latest version for Apache, MariaDB, Postfix, Dovecot, OpenSSL,
+    Roundcube and PHP; pending packages split into Ubuntu system / software, security updates marked;
+  - *Restart needed* tab: kernel running vs. installed, and services still using libraries an upgrade replaced
+    (core components such as dbus are flagged "wait for next reboot"; detection runs in the helper because
+    only root can read `/proc/<pid>/maps`);
+  - Ubuntu PHP card (version, Apache module, last Ubuntu patch);
+  - **One-click update** is now a chain: `apt upgrade`, then the Roundcube update, in a single run.
+- **Notifications**: bell with unread count, All/Unread tabs, mark-all-read and dismiss; the panel raises notices for services that are down,
+  pending security updates, a reboot being required, new Roundcube releases, rkhunter warnings, ClamAV detections
+  and IPs that were automatically blacklisted (or deliberately skipped, e.g. because they ever delivered mail).
+- **Privileged helper audit log**: every call (allowed, failed, refused) is recorded in
+  `/var/log/mail-admin/helper.log` and syslog, rotated by logrotate. Written content is logged as line count and
+  SHA-256 prefix only. Previous versions of every file the helper replaces are kept in `/var/backups/mail-admin`.
+- New integration tests: service/power actions, audit log contents (no password hashes), more helper attacks.
+
+### Changed
+- **Privilege model simplified**: sudoers now allows only `mail-admin-helper` and the four maintenance scripts.
+  Service restarts, reboot/power-off and starting the sync/refresh units moved into the helper (`service-restart`,
+  `service-start`, `power`), each restricted to a fixed list. The helper's actions are renamed
+  (`users-file-write`, `ip-list-write`, `amavis-threshold`, …) and the old `api/privileged.py` is gone.
+- The **Dovecot password file is now `640 root:dovecot`** (was `644 root:root`, readable by every local user);
+  `--upgrade` tightens an existing file immediately.
+- **Roundcube upgrades stay inside the installed release series** (1.7.x → 1.7.y); a new series is reported as
+  "manual upgrade required". The release is chosen from the GitHub releases list and its published SHA-256
+  digest is verified before anything is replaced.
+- Auto-blacklist notes are written in English (the filter uses the `added_by` field, not the text).
+- More paths are configurable by environment variable (`MAIL_ADMIN_FAIL2BAN_LOG`, `MAIL_ADMIN_AUTH_LOG`,
+  `MAIL_ADMIN_STATE_DIR`, `MAIL_ADMIN_APT_HISTORY_LOG`, `MAIL_ADMIN_REBOOT_REQUIRED_FILE`, `MAIL_ADMIN_CLAMAV_DB`,
+  `MAIL_ADMIN_HELPER_PATH`, `MAIL_ADMIN_SUDO`); the Vite dev proxy target is `MAIL_ADMIN_API_URL`.
+
+### Fixed
+- Untranslated text in the English and Japanese UI: the Mail logs and Statistics pages and the mobile menu label
+  were hard-coded Chinese; the *Reset password* button on the Admin accounts page showed its raw key
+  (`admins.resetPasswordButton`) in every language.
+- English badges used a full-width colon (`apt：…`).
+
+### Upgrade notes
+- `sudo mail-admin-install --upgrade` (see [docs/INSTALL.md](docs/INSTALL.md)) replaces the helper, sudoers rules,
+  systemd units and logrotate config together – do not copy single files by hand, the API and the helper must be
+  the same release.
+- Not included in this open-source release: features that only make sense on the maintainer's own server
+  (building PHP from the official sources, a third-party PHP repository watcher, an updater for developer
+  tools).
+
 ## [1.1.1] – 2026-10-20
 
 ### Added

@@ -133,7 +133,7 @@ Run `install.sh --help` for the authoritative list. Summary:
 | `--relayhost [HOST]:PORT` `--relay-user U` `--relay-pass P` | – | send through a smarthost |
 | `--no-fail2ban` | on | |
 | `--firewall none\|ufw` | `none` | `ufw` opens only SSH, 25, 465, 993, 443, 80 and enables it |
-| `--log-retention-days N` | `365` | webmail log rotation |
+| `--log-retention-days N` | `365` | webmail and privileged-helper audit log rotation |
 
 ## Cloudflare (optional)
 
@@ -230,7 +230,9 @@ Additional mail domains: add them in the panel, create their MX/SPF/DMARC record
   ```bash
   curl -fsSL https://raw.githubusercontent.com/jundazhu2007/roundcube-mail-admin/main/install.sh | sudo bash -s -- --upgrade
   ```
-  Pin a release with `MAIL_ADMIN_REF=v1.1.1`.
+  Pin a release with `MAIL_ADMIN_REF=v1.2.0`. The upgrade replaces the helper, sudoers rules, systemd units and
+  logrotate config together (they must match the API's release) and tightens the Dovecot password file to
+  `640 root:dovecot`.
 * Roundcube and the OS packages are updated from the panel's **System updates** page.
 
 ## Attaching the panel to an existing mail server
