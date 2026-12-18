@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { RefreshCw, TriangleAlert, CheckCircle2, ShieldPlus, ShieldAlert, Package, LayoutGrid, Boxes, AppWindow, Bug, Timer, Power, Zap } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { RefreshCw, TriangleAlert, CheckCircle2, ShieldPlus, ShieldAlert, Package, LayoutGrid, Boxes, AppWindow, Bug, Timer, Power, Zap, RotateCcw, Cpu, ChevronDown, ChevronRight, Search } from 'lucide-react'
 import api from '../api/client'
 import { PageHeader, Card, Button, Badge, EmptyState, SkeletonRows, Modal, MsgBanner } from '../components/ui'
 import { useLanguage, localeFor } from '../i18n/LanguageContext'
-import { apiErrorText } from '../i18n/errorText'
+import { apiErrorText, detailToText } from '../i18n/errorText'
 
 function formatUptime(bootTime, now, t) {
   if (!bootTime) return '···'
@@ -166,14 +166,19 @@ function WarningDetailModal({ warning, onClose, t }) {
   )
 }
 
-function ScanCard({ icon: Icon, title, warningText, triggerPath, statusPath, runLabel, runningLabel, statusBadges, extraInfo, renderBeforeLog, currentAdmin, t }) {
+function ScanCard({ icon: Icon, title, warningText, triggerPath, statusPath, runLabel, runningLabel, statusBadges, extraInfo, renderBeforeLog, currentAdmin, onFinished, t }) {
   const [state, setState] = useState({ status: 'idle', log_tail: '' })
+  const prevStatus = useRef('idle')
+  useEffect(() => {
+    if ((prevStatus.current === 'running' || prevStatus.current === 'queued') && (state.status === 'success' || state.status === 'failed')) onFinished?.()
+    prevStatus.current = state.status
+  }, [state.status]) // eslint-disable-line react-hooks/exhaustive-deps -- onFinished 只在狀態轉換時呼叫一次
   const [showConfirm, setShowConfirm] = useState(false)
 
   const loadStatus = () => { api.get(statusPath).then(r => setState(r.data)).catch(() => {}) }
   useEffect(() => { loadStatus() }, [])
   useEffect(() => {
-    if (state.status !== 'running') return
+    if (state.status !== 'running' && state.status !== 'queued') return
     const timer = setInterval(loadStatus, 5000)
     return () => clearInterval(timer)
   }, [state.status])
@@ -187,9 +192,9 @@ function ScanCard({ icon: Icon, title, warningText, triggerPath, statusPath, run
       <div className="card-title"><Icon size={15} /> {title}</div>
       <div className="input-hint" style={{ marginBottom: 12 }}>{warningText}</div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <Button variant="danger" icon={Icon} disabled={state.status === 'running'} loading={state.status === 'running'}
+        <Button variant="danger" icon={Icon} disabled={state.status === 'running' || state.status === 'queued'} loading={state.status === 'running' || state.status === 'queued'}
           onClick={() => setShowConfirm(true)}>
-          {state.status === 'running' ? runningLabel : runLabel}
+          {state.status === 'running' || state.status === 'queued' ? runningLabel : runLabel}
         </Button>
         {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
         {extraInfo ? extraInfo(state) : null}
@@ -209,6 +214,50 @@ function ScanCard({ icon: Icon, title, warningText, triggerPath, statusPath, run
         <ScanConfirmModal t={t} title={title} warningText={warningText} triggerPath={triggerPath}
           onClose={() => setShowConfirm(false)}
           onStarted={() => { loadStatus(); setState(s => ({ ...s, status: 'running' })) }} />
+      )}
+    </Card>
+  )
+}
+
+function PhpVersionCard({ t }) {
+  const [s, setS] = useState(null)
+
+  useEffect(() => {
+    api.get('/system-updates/php-status').then(r => setS(r.data)).catch(() => setS({}))
+  }, [])
+
+  const row = (label, value, extra) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '6px 0', fontSize: 13 }}>
+      <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <span style={{ fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace' }}>{value || (s ? '—' : '···')}</span>
+        {extra}
+      </span>
+    </div>
+  )
+  const section = (title, inUse) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '14px 0 4px', paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 13, fontWeight: 600 }}>
+      {title}
+      {s && <Badge tone={inUse ? 'success' : 'neutral'}>{inUse ? t('systemUpdates.phpInUse') : t('systemUpdates.phpStandby')}</Badge>}
+    </div>
+  )
+  const d = s || {}
+
+  return (
+    <Card style={{ marginBottom: 18 }}>
+      <div className="card-title"><Package size={15} /> PHP</div>
+
+      {section(t('systemUpdates.phpUbuntuTitle', { series: d.series || '' }), true)}
+      {row(t('systemUpdates.phpUbuntuVersion'), d.running_version)}
+      {row(t('systemUpdates.phpPackage'), d.package && d.package_version ? `${d.package} ${d.package_version}` : null,
+        s && d.package && <Badge tone={d.upgradable ? 'warning' : 'success'}>{d.upgradable ? t('systemUpdates.hasUpdate') : t('systemUpdates.upToDate')}</Badge>)}
+      {row(t('systemUpdates.phpApache'), d.apache_package && d.apache_package_version ? `${d.apache_package} ${d.apache_package_version}` : null)}
+      {row(t('systemUpdates.phpPatchedAt'), d.patched_at)}
+
+      {s && (
+        <div className="input-hint" style={{ marginTop: 10, lineHeight: 1.7 }}>
+          {t('systemUpdates.phpBackportHint', { series: d.series })}
+        </div>
       )}
     </Card>
   )
@@ -256,10 +305,184 @@ function RoundcubeVersionCard({ t, lang }) {
   )
 }
 
+const MONO = { fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: 12 }
+
+function SkeletonBlock() {
+  return <div style={{ height: 40, borderRadius: 8, background: 'var(--bg-secondary)' }} />
+}
+
+function RestartTab({ restart, t }) {
+  if (!restart) return <Card><SkeletonBlock /></Card>
+  return (
+    <>
+      <Card style={{ marginBottom: 18 }}>
+        <div className="card-title"><Cpu size={15} /> {t('systemUpdates.restartKernel')}</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
+          <span style={{ color: 'var(--text-secondary)' }}>{t('systemUpdates.runningKernel')}</span>
+          <span style={MONO}>{restart.running_kernel || '—'}</span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
+          <span style={{ color: 'var(--text-secondary)' }}>{t('systemUpdates.newestKernel')}</span>
+          <span style={MONO}>{restart.newest_kernel || '—'}</span>
+        </div>
+        <div style={{ padding: '6px 0' }}>
+          <Badge tone={restart.kernel_outdated ? 'warning' : 'success'}>
+            {restart.kernel_outdated ? t('systemUpdates.kernelNeedsReboot') : t('systemUpdates.upToDate')}
+          </Badge>
+        </div>
+        {restart.reboot_required_packages?.length > 0 && (
+          <div className="input-hint">{t('systemUpdates.rebootRequiredPackages')}: {restart.reboot_required_packages.join(', ')}</div>
+        )}
+      </Card>
+      <Card style={{ marginBottom: 18 }}>
+        <div className="card-title"><RotateCcw size={15} /> {t('systemUpdates.restartServices')}</div>
+        {restart.services.length === 0
+          ? <div style={{ padding: '6px 0' }}><Badge tone="success">{t('systemUpdates.noRestartNeeded')}</Badge></div>
+          : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead><tr><th>{t('systemUpdates.colService')}</th><th>{t('systemUpdates.colProcesses')}</th><th>{t('systemUpdates.colStatus')}</th></tr></thead>
+                <tbody>
+                  {restart.services.map(s => (
+                    <tr key={s.unit}>
+                      <td className="cell-strong">{s.unit}</td>
+                      <td style={MONO}>{s.processes.join(', ')}</td>
+                      <td><Badge tone={s.reboot_only ? 'neutral' : 'warning'}>{s.reboot_only ? t('systemUpdates.restartRebootOnly') : t('systemUpdates.restartManual')}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        <div className="input-hint" style={{ marginTop: 8 }}>{t('systemUpdates.restartHint')}</div>
+      </Card>
+    </>
+  )
+}
+
+function InstalledPackagesCard({ t, onViewDetail }) {
+  const [open, setOpen] = useState(false)
+  const [data, setData] = useState(null)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [openCats, setOpenCats] = useState({})
+
+  useEffect(() => {
+    api.get('/system-updates/installed-packages').then(r => setData(r.data)).catch(() => {})
+  }, [])
+
+  const groups = useMemo(() => {
+    if (!data) return []
+    const q = query.trim().toLowerCase()
+    const match = p => (filter === 'all' || (filter === 'outdated' && p.outdated) || (filter === 'manual' && !p.auto) || (filter === 'auto' && p.auto))
+      && (!q || p.name.toLowerCase().includes(q) || (p.summary || '').toLowerCase().includes(q))
+    return data.categories.map(cat => {
+      const all = data.packages.filter(p => p.category === cat)
+      const shown = all.filter(match)
+      return { cat, total: all.length, outdated: all.filter(p => p.outdated).length, shown }
+    }).filter(g => g.total > 0)
+  }, [data, query, filter])
+
+  const searching = query.trim() !== '' || filter !== 'all'
+  const isOpen = g => (searching ? g.shown.length > 0 && openCats[g.cat] !== false : openCats[g.cat] === true)
+  const toggle = g => setOpenCats(o => ({ ...o, [g.cat]: !isOpen(g) }))
+  const setAll = v => setOpenCats(Object.fromEntries(groups.map(g => [g.cat, v])))
+  const noMatch = data && groups.every(g => g.shown.length === 0)
+
+  const chip = (key, label) => (
+    <button key={key} type="button" onClick={() => { setFilter(key); setOpenCats({}) }}
+      style={{
+        padding: '4px 10px', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12,
+        background: filter === key ? 'var(--primary-soft)' : 'var(--bg-secondary)',
+        border: `1px solid ${filter === key ? 'var(--primary)' : 'var(--border)'}`,
+        color: filter === key ? 'var(--primary)' : 'var(--text-primary)', fontWeight: filter === key ? 700 : 400,
+      }}>{label}</button>
+  )
+
+  return (
+    <Card style={{ marginTop: 18 }}>
+      <button type="button" onClick={() => setOpen(o => !o)}
+        style={{ all: 'unset', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, width: '100%', flexWrap: 'wrap' }}>
+        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        <span className="card-title" style={{ margin: 0 }}><Boxes size={15} /> {t('systemUpdates.installedTitle')}</span>
+        <span className="input-hint" style={{ margin: 0 }}>
+          {data ? t('systemUpdates.installedSummary', { total: data.total, outdated: data.outdated, manual: data.manual }) : '···'}
+        </span>
+        <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--primary)' }}>
+          {open ? t('systemUpdates.installedCollapse') : t('systemUpdates.installedExpand')}
+        </span>
+      </button>
+
+      {open && (
+        <div style={{ marginTop: 14 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+            <div style={{ position: 'relative', flex: '1 1 240px' }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+              <input className="input" value={query} onChange={e => { setQuery(e.target.value); setOpenCats({}) }}
+                placeholder={t('systemUpdates.installedSearch')} style={{ paddingLeft: 30 }} />
+            </div>
+            {chip('all', t('systemUpdates.installedFilterAll'))}
+            {chip('outdated', t('systemUpdates.installedFilterOutdated'))}
+            {chip('manual', t('systemUpdates.installedFilterManual'))}
+            {chip('auto', t('systemUpdates.installedFilterAuto'))}
+            <Button size="sm" variant="ghost" onClick={() => setAll(true)}>{t('systemUpdates.installedExpandAll')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setAll(false)}>{t('systemUpdates.installedCollapseAll')}</Button>
+          </div>
+          <div className="input-hint" style={{ marginBottom: 10 }}>{t('systemUpdates.installedHint')}</div>
+          {!data && <SkeletonBlock />}
+          {noMatch && <div className="input-hint">{t('systemUpdates.installedNoMatch')}</div>}
+          {groups.filter(g => !searching || g.shown.length > 0).map(g => (
+            <div key={g.cat} style={{ borderTop: '1px solid var(--border)' }}>
+              <button type="button" onClick={() => toggle(g)}
+                style={{ all: 'unset', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '10px 0', fontSize: 13 }}>
+                {isOpen(g) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span style={{ fontWeight: 600 }}>{t(`systemUpdates.pkgCat_${g.cat}`)}</span>
+                <Badge tone="neutral">{searching ? `${g.shown.length} / ${g.total}` : g.total}</Badge>
+                {g.outdated > 0 && <Badge tone="warning">{t('systemUpdates.hasUpdate')} {g.outdated}</Badge>}
+              </button>
+              {isOpen(g) && (
+                <div className="table-wrap" style={{ marginBottom: 10 }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>{t('systemUpdates.colPackage')}</th><th>{t('systemUpdates.colCurrent')}</th>
+                        <th>{t('systemUpdates.colLatest')}</th><th>{t('systemUpdates.colStatus')}</th><th>{t('systemUpdates.colSummary')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {g.shown.map(p => (
+                        <tr key={p.name}>
+                          <td className="cell-strong" style={{ whiteSpace: 'nowrap' }}>
+                            {p.name} {p.auto && <Badge tone="neutral">{t('systemUpdates.installedAutoBadge')}</Badge>}
+                          </td>
+                          <td style={MONO}>{p.current}</td>
+                          <td style={{ ...MONO, fontWeight: p.outdated ? 700 : 400 }}>{p.latest}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <Badge tone={p.outdated ? (p.is_security ? 'danger' : 'warning') : 'success'}>
+                              {p.outdated ? (p.is_security ? t('systemUpdates.securityBadge') : t('systemUpdates.hasUpdate')) : t('systemUpdates.upToDate')}
+                            </Badge>
+                            {p.outdated && <> <Button size="sm" variant="ghost" onClick={() => onViewDetail(p.name)}>{t('systemUpdates.viewDetail')}</Button></>}
+                          </td>
+                          <td style={{ fontSize: 12, color: 'var(--text-secondary)', maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.summary}>{p.summary}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  )
+}
+
 const TABS = [
   { key: 'overview', icon: LayoutGrid, labelKey: 'systemUpdates.tabOverview' },
   { key: 'os', icon: Boxes, labelKey: 'systemUpdates.tabOs' },
   { key: 'software', icon: AppWindow, labelKey: 'systemUpdates.tabSoftware' },
+  { key: 'restart', icon: RotateCcw, labelKey: 'systemUpdates.tabRestart', countKey: 'restart' },
   { key: 'antivirus', icon: Bug, labelKey: 'systemUpdates.tabAntivirus' },
 ]
 
@@ -291,6 +514,65 @@ function PackageTable({ packages, loading, t, onViewDetail }) {
   )
 }
 
+const CHECK_STEPS = ['apt', 'roundcube', 'php', 'clamav']
+
+function CheckNowBar({ t, lang, currentAdmin, onFinished }) {
+  const [st, setSt] = useState({ status: 'idle' })
+  const [err, setErr] = useState(null)
+  const prev = useRef('idle')
+  const loadSt = () => { api.get('/system-updates/check-now-status').then(r => setSt(r.data)).catch(() => {}) }
+  useEffect(() => { loadSt() }, [])
+  useEffect(() => {
+    if (st.status !== 'running') return
+    const timer = setInterval(loadSt, 2000)
+    return () => clearInterval(timer)
+  }, [st.status])
+  useEffect(() => {
+    if (prev.current === 'running' && st.status !== 'running') onFinished?.()
+    prev.current = st.status
+  }, [st.status]) // eslint-disable-line react-hooks/exhaustive-deps -- onFinished 只在檢查結束時呼叫一次
+
+  const start = () => {
+    setErr(null)
+    api.post('/system-updates/check-now').then(r => {
+      if (r.data?.error?.code !== 'check_already_running' && r.data?.error) setErr(detailToText(r.data.error, t))
+      setSt(s => ({ ...s, status: 'running', steps: [] }))
+      loadSt()
+    }).catch(e => setErr(apiErrorText(e, t)))
+  }
+  const running = st.status === 'running'
+  const stepMap = Object.fromEntries((st.steps || []).map(x => [x.key, x.status]))
+  const finished = st.finished_at ? new Date(st.finished_at * 1000).toLocaleString(localeFor(lang)) : null
+
+  return (
+    <Card style={{ marginBottom: 18 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        {currentAdmin?.super_admin && (
+          <Button icon={Search} onClick={start} loading={running} disabled={running}>
+            {running ? t('systemUpdates.checkNowRunning') : t('systemUpdates.checkNow')}
+          </Button>
+        )}
+        <span className="input-hint" style={{ margin: 0 }}>
+          {running ? t('systemUpdates.checkNowHint')
+            : finished ? t('systemUpdates.checkNowLast', { time: finished }) : t('systemUpdates.checkNowNever')}
+        </span>
+        {!running && st.status === 'success' && <Badge tone="success">{t('systemUpdates.checkNowDone')}</Badge>}
+        {!running && st.status === 'failed' && <Badge tone="danger">{t('systemUpdates.checkNowFailed')}</Badge>}
+      </div>
+      {(running || st.status === 'failed') && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+          {CHECK_STEPS.map(k => {
+            const v = stepMap[k]
+            const tone = v === 'ok' ? 'success' : v === 'failed' ? 'danger' : v === 'running' ? 'warning' : 'neutral'
+            return <Badge key={k} tone={tone}>{t(`systemUpdates.checkStep_${k}`)}{v === 'ok' ? ' ✓' : v === 'failed' ? ' ✗' : v === 'running' ? ' …' : ''}</Badge>
+          })}
+        </div>
+      )}
+      {err && <div style={{ marginTop: 8, color: 'var(--danger)', fontSize: 13 }}>{err}</div>}
+    </Card>
+  )
+}
+
 export default function PageSystemUpdates({ currentAdmin }) {
   const { t, lang } = useLanguage()
   const [data, setData] = useState(null)
@@ -307,6 +589,9 @@ export default function PageSystemUpdates({ currentAdmin }) {
     api.get('/system-updates/').then(r => setData(r.data)).catch(() => {}).finally(() => setLoading(false))
   }
   const refresh = () => { setLoading(true); load() }
+  // 「立即檢查更新」結束後重新載入所有資料；checkGen 讓各自抓資料的卡片（Roundcube、PHP）重新掛載
+  const [checkGen, setCheckGen] = useState(0)
+  const afterCheckNow = () => { refresh(); setCheckGen(g => g + 1) }
   useEffect(() => { load() }, [])
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
@@ -317,17 +602,25 @@ export default function PageSystemUpdates({ currentAdmin }) {
     api.get('/system-updates/upgrade-status').then(r => setUpgrade(r.data)).catch(() => {})
   }
   useEffect(() => { loadUpgradeStatus() }, [])
+  const rcBusy = upgrade.roundcube_status === 'queued' || upgrade.roundcube_status === 'running'
+  const upgradeBusy = upgrade.status === 'running' || rcBusy
   useEffect(() => {
-    if (upgrade.status !== 'running') return
+    if (!upgradeBusy) return
     const timer = setInterval(loadUpgradeStatus, 3000)
     return () => clearInterval(timer)
-  }, [upgrade.status])
+  }, [upgradeBusy])
   useEffect(() => {
     if (prevUpgradeStatus.current === 'running' && (upgrade.status === 'success' || upgrade.status === 'failed')) {
       load()
     }
     prevUpgradeStatus.current = upgrade.status
   }, [upgrade.status])
+
+  const [comp, setComp] = useState(null)
+  useEffect(() => {
+    api.get('/system-updates/components').then(r => setComp(r.data)).catch(() => {})
+  }, [data])
+  const compCounts = comp?.counts || {}
 
   const [summary, setSummary] = useState(null)
   useEffect(() => {
@@ -365,6 +658,8 @@ export default function PageSystemUpdates({ currentAdmin }) {
         </span>
       </div>
 
+      <CheckNowBar t={t} lang={lang} currentAdmin={currentAdmin} onFinished={afterCheckNow} />
+
       <div style={{ display: 'flex', gap: 6, marginBottom: 18, flexWrap: 'wrap' }}>
         {TABS.map(tb => (
           <button key={tb.key} type="button" onClick={() => setTab(tb.key)}
@@ -377,6 +672,7 @@ export default function PageSystemUpdates({ currentAdmin }) {
               color: tab === tb.key ? 'var(--primary)' : 'var(--text-primary)',
             }}>
             <tb.icon size={14} /> {t(tb.labelKey)}
+            {tb.countKey && compCounts[tb.countKey] > 0 && <Badge tone="warning">{compCounts[tb.countKey]}</Badge>}
           </button>
         ))}
       </div>
@@ -450,6 +746,12 @@ export default function PageSystemUpdates({ currentAdmin }) {
                   </div>
                 </>
               )}
+              {['restart'].map(k => (
+                <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>{t(`systemUpdates.tab${k[0].toUpperCase()}${k.slice(1)}`)}</span>
+                  <Badge tone={compCounts[k] == null ? 'neutral' : compCounts[k] > 0 ? 'warning' : 'success'}>{compCounts[k] ?? '…'}</Badge>
+                </div>
+              ))}
               {overview.security_packages > 0 && (
                 <div className="input-hint" style={{ marginTop: 6 }}>{t('systemUpdates.securityCount', { count: overview.security_packages })}</div>
               )}
@@ -461,12 +763,18 @@ export default function PageSystemUpdates({ currentAdmin }) {
               <div className="card-title"><Zap size={15} /> {t('systemUpdates.oneClickUpdate')}</div>
               <div className="input-hint" style={{ marginBottom: 12 }}>{t('systemUpdates.upgradeWarning')}</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <Button variant="danger" icon={Zap} disabled={upgrade.status === 'running'} loading={upgrade.status === 'running'}
+                <Button variant="danger" icon={Zap} disabled={upgradeBusy} loading={upgradeBusy}
                   onClick={() => setShowUpgradeConfirm(true)}>
-                  {upgrade.status === 'running' ? t('systemUpdates.upgradeRunning') : t('systemUpdates.runUpgrade')}
+                  {upgradeBusy ? t('systemUpdates.upgradeRunning') : t('systemUpdates.runUpgrade')}
                 </Button>
-                {upgrade.status === 'success' && <Badge tone="success">{t('systemUpdates.upgradeSuccess')}</Badge>}
-                {upgrade.status === 'failed' && <Badge tone="danger">{t('systemUpdates.upgradeFailed')}</Badge>}
+                {upgrade.status === 'success' && <Badge tone="success">apt: {t('systemUpdates.upgradeSuccess')}</Badge>}
+                {upgrade.status === 'failed' && <Badge tone="danger">apt: {t('systemUpdates.upgradeFailed')}</Badge>}
+                {upgrade.roundcube_status === 'queued' && <Badge tone="neutral">Roundcube: {t('systemUpdates.roundcubeQueued')}</Badge>}
+                {upgrade.roundcube_status === 'running' && <Badge tone="warning">Roundcube: {t('systemUpdates.upgradeRunning')}</Badge>}
+                {upgrade.roundcube_status === 'success' && <Badge tone="success">Roundcube: {t('systemUpdates.upgradeSuccess')}</Badge>}
+                {upgrade.roundcube_status === 'up_to_date' && <Badge tone="success">Roundcube: {t('systemUpdates.upToDate')}</Badge>}
+                {upgrade.roundcube_status === 'manual_required' && <Badge tone="warning">Roundcube: {t('systemUpdates.roundcubeManualRequired')}</Badge>}
+                {upgrade.roundcube_status === 'failed' && <Badge tone="danger">Roundcube: {t('systemUpdates.upgradeFailed')}</Badge>}
               </div>
               {upgrade.log_tail && (
                 <div style={{ marginTop: 12 }}>
@@ -476,6 +784,16 @@ export default function PageSystemUpdates({ currentAdmin }) {
                     background: 'var(--bg-secondary)', border: '1px solid var(--border)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
                     color: 'var(--text-primary)',
                   }}>{upgrade.log_tail}</pre>
+                </div>
+              )}
+              {upgrade.roundcube_log_tail && upgrade.roundcube_status !== 'idle' && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="input-hint" style={{ marginBottom: 6 }}>{t('systemUpdates.roundcubeUpgradeLog')}</div>
+                  <pre style={{
+                    maxHeight: 240, overflow: 'auto', fontSize: 11.5, lineHeight: 1.6, padding: 10, borderRadius: 8,
+                    background: 'var(--bg-secondary)', border: '1px solid var(--border)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                    color: 'var(--text-primary)',
+                  }}>{upgrade.roundcube_log_tail}</pre>
                 </div>
               )}
             </Card>
@@ -500,6 +818,7 @@ export default function PageSystemUpdates({ currentAdmin }) {
           <PackageTable packages={osUpdates.packages} loading={loading} t={t} onViewDetail={setDetailPackage} />
         </Card>
       )}
+      {tab === 'os' && <InstalledPackagesCard t={t} onViewDetail={setDetailPackage} />}
 
       {tab === 'software' && (
         <>
@@ -508,14 +827,16 @@ export default function PageSystemUpdates({ currentAdmin }) {
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
-                  <tr><th>{t('systemUpdates.colPackage')}</th><th>{t('systemUpdates.colCurrent')}</th><th>{t('systemUpdates.colStatus')}</th></tr>
+                  <tr><th>{t('systemUpdates.colPackage')}</th><th>{t('systemUpdates.colSource')}</th><th>{t('systemUpdates.colCurrent')}</th><th>{t('systemUpdates.colLatest')}</th><th>{t('systemUpdates.colStatus')}</th></tr>
                 </thead>
                 <tbody>
-                  {loading && <SkeletonRows colSpan={3} rows={3} />}
+                  {loading && <SkeletonRows colSpan={5} rows={3} />}
                   {(softwareUpdates.tracked_services || []).map(s => (
                     <tr key={s.name}>
                       <td className="cell-strong">{s.name}</td>
+                      <td style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{s.source ? t(`systemUpdates.source_${s.source.replace('.', '_')}`) : '—'}</td>
                       <td style={{ fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: 12 }}>{s.installed_version || '—'}</td>
+                      <td style={{ fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: 12, fontWeight: s.upgradable ? 700 : 400 }}>{s.latest_version || '—'}</td>
                       <td><Badge tone={s.upgradable ? 'warning' : 'success'}>{s.upgradable ? t('systemUpdates.hasUpdate') : t('systemUpdates.upToDate')}</Badge></td>
                     </tr>
                   ))}
@@ -525,7 +846,9 @@ export default function PageSystemUpdates({ currentAdmin }) {
             <div className="input-hint" style={{ marginTop: 8 }}>{t('systemUpdates.roundcubeTrackedHint')}</div>
           </Card>
 
-          <RoundcubeVersionCard t={t} lang={lang} />
+          <RoundcubeVersionCard key={`rc-${checkGen}`} t={t} lang={lang} />
+
+          <PhpVersionCard key={`php-${checkGen}`} t={t} lang={lang} />
 
           <ScanCard t={t} currentAdmin={currentAdmin} icon={Package}
             title={t('systemUpdates.roundcubeUpdate')}
@@ -535,6 +858,8 @@ export default function PageSystemUpdates({ currentAdmin }) {
             statusBadges={{
               success: { tone: 'success', label: t('systemUpdates.upgradeSuccess') },
               up_to_date: { tone: 'success', label: t('systemUpdates.upToDate') },
+              manual_required: { tone: 'warning', label: t('systemUpdates.roundcubeManualRequired') },
+              queued: { tone: 'neutral', label: t('systemUpdates.roundcubeQueued') },
               failed: { tone: 'danger', label: t('systemUpdates.upgradeFailed') },
             }} />
 
@@ -547,6 +872,8 @@ export default function PageSystemUpdates({ currentAdmin }) {
         </>
       )}
 
+      {tab === 'restart' && <RestartTab restart={comp?.restart} t={t} />}
+
       {tab === 'antivirus' && (
         <>
           <Card style={{ marginBottom: 18 }}>
@@ -554,6 +881,17 @@ export default function PageSystemUpdates({ currentAdmin }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
               <span style={{ color: 'var(--text-secondary)' }}>{t('systemUpdates.clamavVersion')}</span>
               <span style={{ fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace' }}>{av.version || '···'}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
+              <span style={{ color: 'var(--text-secondary)' }}>{av.package || 'clamav'}: {t('systemUpdates.colCurrent')} / {t('systemUpdates.colLatest')}</span>
+              <span style={{ fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace' }}>
+                {av.installed_version || '—'} / {av.latest_version || '—'}{' '}
+                {av.installed_version && av.latest_version && (
+                  <Badge tone={av.installed_version === av.latest_version ? 'success' : 'warning'}>
+                    {av.installed_version === av.latest_version ? t('systemUpdates.upToDate') : t('systemUpdates.hasUpdate')}
+                  </Badge>
+                )}
+              </span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 13 }}>
               <span style={{ color: 'var(--text-secondary)' }}>{t('systemUpdates.dbUpdatedAt')}</span>

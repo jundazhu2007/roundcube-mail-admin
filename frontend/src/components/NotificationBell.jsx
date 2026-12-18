@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Bell, ShieldBan, RotateCcw, ShieldAlert, Mail, Bug, AlertTriangle, ServerCrash, X, Trash2,
+  Bell, ShieldBan, ShieldCheck, RotateCcw, ShieldAlert, Mail, Bug, AlertTriangle, ServerCrash, X, Trash2,
 } from 'lucide-react'
 import api from '../api/client'
 import { useLanguage } from '../i18n/LanguageContext'
@@ -11,6 +11,7 @@ const POLL_MS = 30000
 
 const TYPE_ICON = {
   auto_blacklist: ShieldBan,
+  auto_blacklist_skipped: ShieldCheck,
   reboot_required: RotateCcw,
   apt_security_updates: ShieldAlert,
   roundcube_security_update: Mail,
@@ -30,6 +31,8 @@ function titleFor(n, t) {
   switch (n.type) {
     case 'auto_blacklist':
       return t('notifications.autoBlacklistTitle', { ip: n.ip, count: n.banned_count })
+    case 'auto_blacklist_skipped':
+      return t('notifications.autoBlacklistSkippedTitle', { ip: n.ip, host: n.host || t('notifications.noReverseDns'), reason: ['ever_delivered_mail', 'gov_edu_mil_domain'].includes(n.reason) ? t(`notifications.skipReason.${n.reason}`) : n.reason })
     case 'reboot_required':
       return t('notifications.rebootRequiredTitle', { count: (n.packages || []).length })
     case 'apt_security_updates':

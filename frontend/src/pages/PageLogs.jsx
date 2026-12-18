@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { ScrollText, Search, RefreshCw } from 'lucide-react'
 import api from '../api/client'
 import { PageHeader, Button } from '../components/ui'
+import { useLanguage } from '../i18n/LanguageContext'
 
 export default function PageLogs() {
+  const { t } = useLanguage()
   const [logs, setLogs] = useState([])
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(100)
@@ -19,19 +21,19 @@ export default function PageLogs() {
 
   return (
     <div className="page">
-      <PageHeader icon={ScrollText} title="郵件 Log" subtitle="即時郵件收發紀錄"
+      <PageHeader icon={ScrollText} title={t('nav.logs')} subtitle={t('logsPage.subtitle')}
         actions={<>
           <div className="search-box">
             <Search size={14} />
-            <input className="input" placeholder="搜尋..." value={filter} onChange={e=>setFilter(e.target.value)}
+            <input className="input" placeholder={t('logsPage.searchPlaceholder')} value={filter} onChange={e=>setFilter(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && refresh()} />
           </div>
-          <Button variant="ghost" icon={RefreshCw} onClick={refresh} loading={loading}>重新整理</Button>
+          <Button variant="ghost" icon={RefreshCw} onClick={refresh} loading={loading}>{t('logsPage.refresh')}</Button>
           <select className="select" style={{width:'auto'}} value={limit} onChange={e=>setLimit(e.target.value)}>
-            <option value={50}>最近 50 筆</option>
-            <option value={100}>最近 100 筆</option>
-            <option value={200}>最近 200 筆</option>
-            <option value={500}>最近 500 筆</option>
+            <option value={50}>{t('logsPage.lastN', { n: 50 })}</option>
+            <option value={100}>{t('logsPage.lastN', { n: 100 })}</option>
+            <option value={200}>{t('logsPage.lastN', { n: 200 })}</option>
+            <option value={500}>{t('logsPage.lastN', { n: 500 })}</option>
           </select>
         </>} />
 
@@ -53,7 +55,7 @@ export default function PageLogs() {
               {l.raw}
             </div>
           ))}
-          {logs.length===0 && <div style={{color:'#676e7d',textAlign:'center',padding:'24px',fontSize:'13px'}}>沒有 Log 資料</div>}
+          {logs.length===0 && <div style={{color:'#676e7d',textAlign:'center',padding:'24px',fontSize:'13px'}}>{t('logsPage.empty')}</div>}
         </div>
       </div>
     </div>

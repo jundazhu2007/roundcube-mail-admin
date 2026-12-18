@@ -70,7 +70,7 @@ export default function Dashboard({ onLogout, theme, setTheme, currentAdmin }) {
       {mobileOpen && <div className="sidebar-overlay" onClick={() => setMobileOpen(false)} />}
       <div className="main-content" style={{flex:1,overflow:'auto',minWidth:0}}>
         <div className="mobile-topbar">
-          <button onClick={() => setMobileOpen(true)} aria-label="開啟選單"><Menu size={18} /></button>
+          <button onClick={() => setMobileOpen(true)} aria-label={t('nav.openMenu')}><Menu size={18} /></button>
           <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--text-primary)' }}>🐱 NannanCat Mail</div>
         </div>
         <Page key={page} onNavigate={navigate} currentAdmin={currentAdmin} />

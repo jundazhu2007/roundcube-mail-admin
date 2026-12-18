@@ -3,12 +3,13 @@ import { BarChart3, Send, ShieldOff, Bug, MailWarning } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, CartesianGrid } from 'recharts'
 import api from '../api/client'
 import { PageHeader, Card, FormattedNumber } from '../components/ui'
+import { useLanguage } from '../i18n/LanguageContext'
 
 const items = [
-  { key: 'sent', label: '已發送', icon: Send, tone: 'success', color: 'var(--success)' },
-  { key: 'blocked', label: '已攔截', icon: ShieldOff, tone: 'danger', color: 'var(--danger)' },
-  { key: 'virus', label: '病毒', icon: Bug, tone: 'danger', color: '#e0525c' },
-  { key: 'spam', label: '垃圾信', icon: MailWarning, tone: 'warning', color: 'var(--warning)' },
+  { key: 'sent', icon: Send, tone: 'success', color: 'var(--success)' },
+  { key: 'blocked', icon: ShieldOff, tone: 'danger', color: 'var(--danger)' },
+  { key: 'virus', icon: Bug, tone: 'danger', color: '#e0525c' },
+  { key: 'spam', icon: MailWarning, tone: 'warning', color: 'var(--warning)' },
 ]
 
 const toneVars = {
@@ -18,25 +19,26 @@ const toneVars = {
 }
 
 export default function PageStats() {
+  const { t } = useLanguage()
   const [stats, setStats] = useState({})
   useEffect(() => { api.get('/stats/').then(r => setStats(r.data)).catch(() => {}) }, [])
 
-  const chartData = items.map(it => ({ name: it.label, value: stats[it.key] || 0, color: it.color }))
+  const chartData = items.map(it => ({ name: t(`statsPage.${it.key}`), value: stats[it.key] || 0, color: it.color }))
 
   return (
     <div className="page">
-      <PageHeader icon={BarChart3} title="統計報表" subtitle="今日郵件流量統計" />
+      <PageHeader icon={BarChart3} title={t('nav.stats')} subtitle={t('statsPage.subtitle')} />
       <div className="grid grid-4" style={{ marginBottom: '18px' }}>
         {items.map(it => {
           const Icon = it.icon
-          const t = toneVars[it.tone]
+          const tone = toneVars[it.tone]
           return (
             <div key={it.key} className="stat-card">
-              <div className="stat-icon" style={{ background: t.bg, color: t.color }}>
+              <div className="stat-icon" style={{ background: tone.bg, color: tone.color }}>
                 <Icon size={17} />
               </div>
-              <div className="stat-label">{it.label}</div>
-              <div className="stat-value" style={{ color: t.color }}>
+              <div className="stat-label">{t(`statsPage.${it.key}`)}</div>
+              <div className="stat-value" style={{ color: tone.color }}>
                 {stats[it.key] != null ? <FormattedNumber value={stats[it.key]} /> : '···'}
               </div>
             </div>
@@ -45,7 +47,7 @@ export default function PageStats() {
       </div>
 
       <Card>
-        <div className="card-title"><BarChart3 size={15} /> 今日分佈</div>
+        <div className="card-title"><BarChart3 size={15} /> {t('statsPage.distribution')}</div>
         <div style={{ width: '100%', height: 240 }}>
           <ResponsiveContainer>
             <BarChart data={chartData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
