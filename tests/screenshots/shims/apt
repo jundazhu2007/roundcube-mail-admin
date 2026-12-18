@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from fakepkgs import PACKAGES, suite
+args = sys.argv[1:]
+if args[:1] != ["list"]:
+    sys.exit(0)
+print("Listing...")
+for p in sorted(PACKAGES, key=lambda x: x["name"]):
+    if "--upgradable" in args:
+        if p["upgrade_to"]:
+            print(f"{p['name']}/{suite(p)} {p['upgrade_to']} amd64 [upgradable from: {p['version']}]")
+    elif "--installed" in args:
+        flags = "installed" + (",automatic" if p["auto"] else "") + (f",upgradable to: {p['upgrade_to']}" if p["upgrade_to"] else "")
+        print(f"{p['name']}/{suite(p)},now {p['version']} amd64 [{flags}]")

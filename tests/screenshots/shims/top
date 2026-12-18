@@ -1,0 +1,4 @@
+#!/bin/sh
+# demo: invented `top -bn1` header (the panel only reads the %Cpu(s) line)
+echo "top - 12:00:00 up 19 days,  5:20,  1 user,  load average: 0.21, 0.18, 0.15"
+echo "%Cpu(s):  4.8 us,  1.2 sy,  0.0 ni, 93.8 id,  0.2 wa,  0.0 hi,  0.0 si,  0.0 st"

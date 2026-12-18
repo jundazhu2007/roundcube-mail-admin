@@ -1,0 +1,5 @@
+#!/bin/sh
+# demo: invented established TCP connections (private LAN peers and documentation-range peers)
+echo "Recv-Q Send-Q Local Address:Port Peer Address:Port Process"
+for p in 192.168.1.20:51234 192.168.1.34:50111 192.168.1.52:49822; do echo "0 0 192.168.1.10:993 $p"; done
+for p in 203.0.113.250:44120 198.51.100.77:25 192.0.2.19:41822 203.0.113.9:33012 192.0.2.44:57720; do echo "0 0 192.168.1.10:443 $p"; done

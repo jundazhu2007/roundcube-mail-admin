@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from fakepkgs import SERVICES, utc_ts
+a = [x for x in sys.argv[1:] if not x.startswith("--")]
+if not a:
+    sys.exit(0)
+cmd, rest = a[0], a[1:]
+def info(u):
+    return SERVICES.get(u.removesuffix(".service"), ("inactive", 0, "disabled"))
+if cmd == "show":
+    blocks = []
+    for u in rest:
+        st, days, _ = info(u)
+        blocks.append(f"ActiveState={st}\nActiveEnterTimestamp={utc_ts(days) if st == 'active' else ''}")
+    print("\n\n".join(blocks))
+elif cmd == "is-active":
+    st = info(rest[0])[0]; print(st); sys.exit(0 if st == "active" else 3)
+elif cmd == "is-enabled":
+    en = info(rest[0])[2]; print(en); sys.exit(0 if en == "enabled" else 1)

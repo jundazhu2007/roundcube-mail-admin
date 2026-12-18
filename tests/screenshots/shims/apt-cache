@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from fakepkgs import PACKAGES, BY_NAME
+a = sys.argv[1:]
+if a[:1] == ["policy"]:
+    for n in a[1:]:
+        p = BY_NAME.get(n)
+        if p:
+            print(f"{n}:\n  Installed: {p['version']}\n  Candidate: {p['upgrade_to'] or p['version']}\n  Version table:")
+        else:
+            print(f"N: Unable to locate package {n}")
+elif a[:1] == ["pkgnames"]:
+    pre = a[1] if len(a) > 1 else ""
+    print("\n".join(sorted(p["name"] for p in PACKAGES if p["name"].startswith(pre))))

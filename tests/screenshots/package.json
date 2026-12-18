@@ -1,0 +1,9 @@
+{
+  "name": "mail-admin-screenshots",
+  "private": true,
+  "type": "module",
+  "description": "Regenerates the screenshots in docs/screenshots from a fictional demo environment",
+  "dependencies": {
+    "playwright-core": "^1.55.0"
+  }
+}
